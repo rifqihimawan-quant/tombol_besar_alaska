@@ -2,6 +2,8 @@
 Player : https://<app-url>/?table=5      (or open the app and pick a table)
 Admin  : https://<app-url>/?mode=admin   (PIN-protected, shown on the stage screen)
 """
+import hashlib
+import inspect
 import math
 import os
 import threading
@@ -120,9 +122,19 @@ class Game:
         return None
 
 
+# The game object is cached across reruns. Keying the cache on the class source means a
+# redeploy with new code automatically gets a fresh Game, instead of an old cached one
+# that is missing the new methods.
+GAME_SIG = hashlib.md5(inspect.getsource(Game).encode()).hexdigest()
+
+
 @st.cache_resource
-def get_game():
+def _make_game(signature):
     return Game()
+
+
+def get_game():
+    return _make_game(GAME_SIG)
 
 
 def mmss(seconds):
