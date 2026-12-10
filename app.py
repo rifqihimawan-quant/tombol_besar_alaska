@@ -59,12 +59,17 @@ header[data-testid="stHeader"] {{ background: transparent; }}
 .rf-clocks .rf-card {{ flex: 1; min-width: 0; padding: 1rem .6rem; }}
 .rf-clocks .rf-time {{ font-size: clamp(1.1rem, 5.5vw, 3.2rem); }}
 .rf-clocks.big .rf-time {{ font-size: clamp(1.5rem, 5vw, 6rem); }}
-.st-key-bigbtn button {{ height: 34vh; min-height: 190px; border-radius: 24px; border: 4px solid {YELLOW};
+[class*="st-key-bigbtn"] button {{ height: 34vh; min-height: 190px; border-radius: 24px; border: 4px solid {YELLOW};
   background: linear-gradient(180deg, {ORANGE}, {PINK}); box-shadow: 0 8px 0 #8d1b50; }}
-.st-key-bigbtn button p {{ font-family: 'Press Start 2P', monospace; font-size: clamp(1.6rem, 8vw, 3rem); color: #fff; }}
-.st-key-bigbtn button:active {{ transform: translateY(6px); box-shadow: 0 2px 0 #8d1b50; }}
-.st-key-bigbtn button:disabled {{ background: #3b2a6b; border-color: #6a55a8; box-shadow: none; }}
-.st-key-bigbtn button:disabled p {{ color: #8f80bf; }}
+[class*="st-key-bigbtn"] button p {{ font-family: 'Press Start 2P', monospace; font-size: clamp(1.6rem, 8vw, 3rem); color: #fff; }}
+[class*="st-key-bigbtn"] button:active {{ transform: translateY(6px); box-shadow: 0 2px 0 #8d1b50; }}
+[class*="st-key-bigbtn"] button:disabled {{ background: #3b2a6b; border-color: #6a55a8; box-shadow: none; }}
+[class*="st-key-bigbtn"] button:disabled p {{ color: #8f80bf; }}
+.st-key-bigbtn-locked button {{ flex-direction: column; gap: .5rem; }}
+.st-key-bigbtn-locked button::before {{ content: "TOMBOL AKTIF DALAM"; font-family: 'Montserrat', sans-serif;
+  font-weight: 700; font-size: clamp(1rem, 4.6vw, 1.5rem); color: #cbbcf5; }}
+.st-key-bigbtn-locked button p, .st-key-bigbtn-locked button:disabled p {{
+  font-size: clamp(2.4rem, 14vw, 4.8rem); color: {YELLOW}; }}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -193,12 +198,17 @@ def player_view(table):
     now = time.time()
     ph = g.phase(now)
     rank = g.rank_of(table)
-    clocks(g, now, ph)
+
+    left = {"idle": "--:--", "ended": "00:00"}.get(ph) or mmss(g.end - now)
+    card("Sisa waktu", left, "", color=PINK if ph == "ended" else ORANGE)
+
     if rank:
         card("✓ JAWABAN TERKIRIM", f"#{rank}", f"Meja {table} menekan di urutan ke-{rank}", color=CYAN)
         return
-    with st.container(key="bigbtn"):
-        st.button("TEKAN!", key="press", disabled=ph != "open", use_container_width=True,
+    # while locked, the button itself shows the "unlocks in" countdown
+    label = {"idle": "MENUNGGU", "locked": mmss(g.unlock - now), "open": "TEKAN!", "ended": "SELESAI"}[ph]
+    with st.container(key=f"bigbtn-{ph}"):
+        st.button(label, key="press", disabled=ph != "open", use_container_width=True,
                   on_click=g.press, args=(table,))
     hint(HINTS[ph])
 
@@ -292,6 +302,8 @@ def admin_page():
 
     g = get_game()
     running = g.phase() in ("locked", "open")
+    admin_view()  # stage display first; the settings panel sits below it
+    st.markdown('<div style="height:3rem"></div>', unsafe_allow_html=True)
     with st.expander("⚙ Pengaturan waktu & kontrol", expanded=not running):
         st.markdown("**Durasi permainan**")
         c = st.columns(2)
@@ -319,11 +331,12 @@ def admin_page():
             c = st.columns(2)
             if c[0].button("+1 menit", use_container_width=True):
                 g.adjust(60)
+                st.rerun()
             if c[1].button("−1 menit", use_container_width=True):
                 g.adjust(-60)
+                st.rerun()
         st.divider()
         scoring()
-    admin_view()
 
 
 (admin_page if IS_ADMIN else player_page)()
