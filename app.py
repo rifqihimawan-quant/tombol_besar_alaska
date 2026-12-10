@@ -206,7 +206,7 @@ def player_view(table):
         card("✓ JAWABAN TERKIRIM", f"#{rank}", f"Meja {table} menekan di urutan ke-{rank}", color=CYAN)
         return
     # while locked, the button itself shows the "unlocks in" countdown
-    label = {"idle": "MENUNGGU", "locked": mmss(g.unlock - now), "open": "TEKAN!", "ended": "SELESAI"}[ph]
+    label = mmss(g.unlock - now) if ph == "locked" else {"idle": "MENUNGGU", "open": "TEKAN!", "ended": "SELESAI"}[ph]
     with st.container(key=f"bigbtn-{ph}"):
         st.button(label, key="press", disabled=ph != "open", use_container_width=True,
                   on_click=g.press, args=(table,))
