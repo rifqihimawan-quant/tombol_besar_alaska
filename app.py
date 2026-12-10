@@ -12,6 +12,7 @@ import streamlit as st
 # ---------- palette (from the Retro Fever assets) ----------
 NAVY, PURPLE, DEEP = "#161040", "#4F338F", "#2B1B4E"
 PINK, ORANGE, YELLOW, CYAN = "#F0307F", "#F7941D", "#FCD536", "#14B8C8"
+TABLES = 30  # tables numbered 1-30
 
 mode = st.query_params.get("mode", "player")
 IS_ADMIN = mode == "admin"
@@ -19,7 +20,6 @@ st.set_page_config(
     page_title="Retro Fever",
     page_icon="🕹️",
     layout="wide" if IS_ADMIN else "centered",
-    initial_sidebar_state="collapsed",
 )
 
 CSS = f"""
@@ -53,6 +53,10 @@ header[data-testid="stHeader"] {{ background: transparent; }}
 .rf-row:last-child {{ border-bottom: 0; }}
 .rf-row b {{ color: {YELLOW}; }}
 .rf-row .dim {{ color: #cbbcf5; }}
+.rf-clocks {{ display: flex; gap: .8rem; }}
+.rf-clocks .rf-card {{ flex: 1; min-width: 0; padding: 1rem .6rem; }}
+.rf-clocks .rf-time {{ font-size: clamp(1.1rem, 5.5vw, 3.2rem); }}
+.rf-clocks.big .rf-time {{ font-size: clamp(1.5rem, 5vw, 6rem); }}
 .st-key-bigbtn button {{ height: 34vh; min-height: 190px; border-radius: 24px; border: 4px solid {YELLOW};
   background: linear-gradient(180deg, {ORANGE}, {PINK}); box-shadow: 0 8px 0 #8d1b50; }}
 .st-key-bigbtn button p {{ font-family: 'Press Start 2P', monospace; font-size: clamp(1.6rem, 8vw, 3rem); color: #fff; }}
@@ -68,7 +72,6 @@ st.markdown(CSS, unsafe_allow_html=True)
 class Game:
     def __init__(self):
         self.mutex = threading.Lock()
-        self.tables = 15
         self.reset()
 
     def reset(self):
@@ -76,12 +79,18 @@ class Game:
         self.presses = []  # {"table": int, "t": epoch seconds, set by the server}
         self.scores = {}   # table -> number of correct answers (entered by admin)
 
-    def begin(self, tables, duration_min, lock_min):
+    def begin(self, duration_s, lock_s):
         with self.mutex:
             self.reset()
             now = time.time()
-            self.tables = tables
-            self.start, self.unlock, self.end = now, now + lock_min * 60, now + duration_min * 60
+            self.start, self.unlock, self.end = now, now + lock_s, now + duration_s
+
+    def adjust(self, seconds):  # add/remove time while the game is running
+        with self.mutex:
+            if self.phase() in ("locked", "open"):
+                new_end = self.end + seconds
+                if new_end > max(time.time(), self.unlock) + 1:
+                    self.end = new_end
 
     def phase(self, now=None):
         now = now or time.time()
@@ -136,43 +145,63 @@ def header():
     )
 
 
+# ---------- clocks: both screens read the same server timestamps ----------
+def clocks(g, now, ph, big=False):
+    if ph == "idle":
+        a, b = ("Tombol aktif dalam", "--:--", "", YELLOW), ("Sisa waktu", "--:--", "", ORANGE)
+    elif ph == "locked":
+        a = ("Tombol aktif dalam", mmss(g.unlock - now), "tombol terkunci", YELLOW)
+        b = ("Sisa waktu", mmss(g.end - now), "", ORANGE)
+    elif ph == "open":
+        a = ("Tombol pemain", "AKTIF", "boleh menekan", CYAN)
+        b = ("Sisa waktu", mmss(g.end - now), "", ORANGE)
+    else:
+        a = ("Tombol pemain", "TUTUP", "", PINK)
+        b = ("Sisa waktu", "00:00", "waktu habis", PINK)
+    html = "".join(
+        f'<div class="rf-card"><div class="rf-label">{l}</div><div class="rf-time" style="color:{c}">{v}</div>'
+        f'<div class="rf-sub">{sub}&nbsp;</div></div>' for l, v, sub, c in (a, b))
+    st.markdown(f'<div class="rf-clocks{" big" if big else ""}">{html}</div>', unsafe_allow_html=True)
+
+
+def hint(text):
+    st.markdown(f'<p class="rf-sub" style="text-align:center">{text}</p>', unsafe_allow_html=True)
+
+
 # ---------- player ----------
+HINTS = {"idle": "Menunggu admin memulai permainan",
+         "locked": "Tombol belum aktif, tunggu hitung mundur selesai",
+         "open": "Tekan hanya saat TTS meja Anda sudah selesai",
+         "ended": "Waktu habis"}
+
+
 @st.fragment(run_every=0.5)
 def player_view(table):
     g = get_game()
     now = time.time()
     ph = g.phase(now)
     rank = g.rank_of(table)
-
+    clocks(g, now, ph)
     if rank:
         card("✓ JAWABAN TERKIRIM", f"#{rank}", f"Meja {table} menekan di urutan ke-{rank}", color=CYAN)
-    elif ph == "idle":
-        card("Menunggu permainan dimulai", "--:--", "Layar akan berubah otomatis")
-    elif ph == "locked":
-        card("Tombol aktif dalam", mmss(g.unlock - now), f"Sisa waktu permainan {mmss(g.end - now)}")
-    elif ph == "open":
-        card("Sisa waktu", mmss(g.end - now), "Tekan hanya saat TTS meja Anda sudah selesai", color=ORANGE)
-    else:
-        card("Waktu habis", "00:00", "Permainan selesai", color=PINK)
-
-    if not rank:
-        with st.container(key="bigbtn"):
-            st.button("TEKAN!", key="press", disabled=ph != "open", use_container_width=True,
-                      on_click=g.press, args=(table,))
+        return
+    with st.container(key="bigbtn"):
+        st.button("TEKAN!", key="press", disabled=ph != "open", use_container_width=True,
+                  on_click=g.press, args=(table,))
+    hint(HINTS[ph])
 
 
 def player_page():
     header()
-    g = get_game()
-    table = st.query_params.get("table")
-    if not (table and table.isdigit()):
+    t = st.query_params.get("table")
+    if not (t and t.isdigit() and 1 <= int(t) <= TABLES):
         st.markdown('<div class="rf-card"><div class="rf-label">Pilih nomor meja Anda</div></div>', unsafe_allow_html=True)
-        choice = st.selectbox("Nomor meja", range(1, g.tables + 1), label_visibility="collapsed")
+        choice = st.selectbox("Nomor meja", range(1, TABLES + 1), label_visibility="collapsed")
         if st.button("Masuk", type="primary", use_container_width=True):
             st.query_params["table"] = str(choice)
             st.rerun()
         return
-    table = int(table)
+    table = int(t)
     st.markdown(f'<div style="text-align:center"><span class="rf-badge">No. MEJA {table}</span></div>', unsafe_allow_html=True)
     player_view(table)
     if st.button("Ganti meja", type="tertiary"):
@@ -195,13 +224,12 @@ def set_score(table, key):
 @st.fragment(run_every=2)
 def scoring():
     g = get_game()
-    st.subheader("Penilaian")
+    st.markdown("**Penilaian (jumlah jawaban benar)**")
     if not g.presses:
         st.caption("Belum ada meja yang menekan tombol.")
     for p in g.ordered():
         key = f"sc{p['table']}_{g.start}"
-        st.number_input(f"Meja {p['table']} - jawaban benar", 0, 200, 0, key=key,
-                        on_change=set_score, args=(p["table"], key))
+        st.number_input(f"Meja {p['table']}", 0, 200, 0, key=key, on_change=set_score, args=(p["table"], key))
 
 
 @st.fragment(run_every=0.5)
@@ -209,17 +237,11 @@ def admin_view():
     g = get_game()
     now = time.time()
     ph = g.phase(now)
-    header()
+    clocks(g, now, ph, big=True)
 
     if ph == "idle":
-        card("Siap dimulai", "--:--", "Atur waktu lalu tekan Mulai di panel kiri (panah di pojok kiri atas)")
-    elif ph == "locked":
-        card("Tombol pemain aktif dalam", mmss(g.unlock - now), f"Sisa waktu permainan {mmss(g.end - now)}")
-    elif ph == "open":
-        card("Sisa waktu", mmss(g.end - now), "Tombol pemain sudah aktif", color=ORANGE)
-    else:
-        card("Waktu habis", "00:00", "", color=PINK)
-
+        hint("Atur waktu di panel pengaturan di atas, lalu tekan Mulai")
+        return
     ps = g.ordered()
     if not ps:
         if ph == "open":
@@ -227,8 +249,7 @@ def admin_view():
         return
 
     first = ps[0]
-    card("Tercepat menekan", f"MEJA {first['table']}", f"{len(ps)} dari {g.tables} meja sudah menekan", color=CYAN)
-
+    card("Tercepat menekan", f"MEJA {first['table']}", f"{len(ps)} dari {TABLES} meja sudah menekan", color=CYAN)
     if g.scores:
         w = g.final()[0]
         card("🏆 Pemenang (benar terbanyak, lalu tercepat)", f"MEJA {w['table']}",
@@ -246,8 +267,8 @@ def admin_view():
 
 
 def admin_page():
+    header()
     if not st.session_state.get("admin_ok"):
-        header()
         pin = st.text_input("PIN admin", type="password")
         if pin:
             if pin == admin_pin():
@@ -258,19 +279,36 @@ def admin_page():
         return
 
     g = get_game()
-    with st.sidebar:
-        st.header("Kontrol")
-        duration = st.number_input("Durasi permainan (menit)", 1, 180, 15)
-        lock = st.number_input("Tombol aktif setelah (menit)", 0, 179, 5)
-        tables = st.number_input("Jumlah meja", 1, 100, g.tables)
+    running = g.phase() in ("locked", "open")
+    with st.expander("⚙ Pengaturan waktu & kontrol", expanded=not running):
+        st.markdown("**Durasi permainan**")
+        c = st.columns(2)
+        dm = c[0].number_input("Menit", 0, 180, 15, key="dur_m")
+        ds = c[1].number_input("Detik", 0, 59, 0, key="dur_s")
+        st.markdown("**Tombol pemain aktif setelah**")
+        c = st.columns(2)
+        lm = c[0].number_input("Menit", 0, 179, 5, key="lock_m")
+        ls = c[1].number_input("Detik", 0, 59, 0, key="lock_s")
+        duration, lock = int(dm * 60 + ds), int(lm * 60 + ls)
+
         a, b = st.columns(2)
-        if a.button("▶ Mulai", type="primary", use_container_width=True):
-            if lock >= duration:
-                st.error("Waktu aktif tombol harus lebih kecil dari durasi.")
+        if a.button("▶ Mulai", type="primary", use_container_width=True, disabled=running):
+            if duration <= 0 or lock >= duration:
+                st.error("Waktu aktif tombol harus lebih kecil dari durasi permainan.")
             else:
-                g.begin(int(tables), int(duration), int(lock))
+                g.begin(duration, lock)
+                st.rerun()
         if b.button("■ Reset", use_container_width=True):
             g.reset()
+            st.rerun()
+        if running:
+            st.caption("Permainan berjalan. Tekan Reset dulu jika ingin mengulang.")
+            st.markdown("**Ubah sisa waktu (langsung terlihat di semua layar)**")
+            c = st.columns(2)
+            if c[0].button("+1 menit", use_container_width=True):
+                g.adjust(60)
+            if c[1].button("−1 menit", use_container_width=True):
+                g.adjust(-60)
         st.divider()
         scoring()
     admin_view()
